@@ -1,5 +1,6 @@
 package id.uji.mockgps
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,6 +18,8 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationServices
 
 /**
  * Foreground service yang mengirim lokasi palsu (mock) ke provider GPS dan NETWORK
@@ -47,6 +50,7 @@ class MockLocationService : Service() {
     private val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var lm: LocationManager
+    private var fused: FusedLocationProviderClient? = null
 
     private var lat = 0.0
     private var lng = 0.0
@@ -88,6 +92,8 @@ class MockLocationService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        setupFused()
 
         lastError = null
         isRunning = true
@@ -147,6 +153,41 @@ class MockLocationService : Service() {
         return true
     }
 
+    /** Mock juga Fused Location (Google Play Services), dipakai kebanyakan aplikasi modern. */
+    @SuppressLint("MissingPermission")
+    private fun setupFused() {
+        try {
+            val client = LocationServices.getFusedLocationProviderClient(this)
+            client.setMockMode(true)
+                .addOnFailureListener { e ->
+                    lastError = "Fused mock gagal: ${e.message}"
+                    fused = null
+                }
+            fused = client
+        } catch (e: Exception) {
+            fused = null   // HP tanpa Google Play Services: tetap jalan via GPS/Network
+        }
+    }
+
+    private fun makeLocation(provider: String): Location {
+        val moving = targetLat != null && speedMps > 0f
+        return Location(provider).apply {
+            latitude = lat
+            longitude = lng
+            this.accuracy = this@MockLocationService.accuracy
+            this.altitude = this@MockLocationService.altitude
+            speed = if (moving) speedMps else 0f
+            bearing = this@MockLocationService.bearing
+            time = System.currentTimeMillis()
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                verticalAccuracyMeters = 3f
+                speedAccuracyMetersPerSecond = 0.5f
+                bearingAccuracyDegrees = 5f
+            }
+        }
+    }
+
     /** Gerakkan posisi menuju target (jika ada) sejauh kecepatan x interval. */
     private fun step() {
         val tLat = targetLat ?: return
@@ -169,31 +210,19 @@ class MockLocationService : Service() {
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun pushLocation() {
-        val moving = targetLat != null && speedMps > 0f
         for (p in providers) {
-            val loc = Location(p).apply {
-                latitude = lat
-                longitude = lng
-                this.accuracy = this@MockLocationService.accuracy
-                this.altitude = this@MockLocationService.altitude
-                speed = if (moving) speedMps else 0f
-                bearing = this@MockLocationService.bearing
-                time = System.currentTimeMillis()
-                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    verticalAccuracyMeters = 3f
-                    speedAccuracyMetersPerSecond = 0.5f
-                    bearingAccuracyDegrees = 5f
-                }
-            }
             try {
-                lm.setTestProviderLocation(p, loc)
+                lm.setTestProviderLocation(p, makeLocation(p))
             } catch (e: Exception) {
                 fail("Gagal mengirim lokasi: ${e.message}")
                 stopSelf()
                 return
             }
+        }
+        fused?.let { client ->
+            try { client.setMockLocation(makeLocation("fused")) } catch (_: Exception) { }
         }
         currentLat = lat
         currentLng = lng
@@ -208,6 +237,7 @@ class MockLocationService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        try { fused?.setMockMode(false) } catch (_: Exception) { }
         if (::lm.isInitialized) {
             for (p in providers) {
                 try { lm.setTestProviderEnabled(p, false) } catch (_: Exception) { }
