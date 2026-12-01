@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,3 +25,12 @@ jobs:
         with:
           name: MockGPS-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Terbitkan sebagai Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MockGPS-Tester.apk
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest MockGPS-Tester.apk --target "$GITHUB_SHA" \
+            -t "Mock GPS Tester (build terbaru)" \
+            -n "APK debug hasil build otomatis. Unduh MockGPS-Tester.apk lalu pasang di HP."
